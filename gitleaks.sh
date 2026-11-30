@@ -6,6 +6,8 @@
 # Lizenz und läuft auch dort, wo nur GitHub-eigene Actions erlaubt sind.
 # Voraussetzung: vollständige Historie (actions/checkout mit fetch-depth: 0).
 # Die Version entspricht der lokalen Einrichtung in docs/einrichtung.md.
+# Mit Argumenten führt es statt des Scans diesen Befehl aus, mit $GITLEAKS auf dem geprüften Binary
+# (Tooling-CI: bash gitleaks.sh make test).
 
 set -euo pipefail
 
@@ -28,4 +30,8 @@ curl -fsSL -o "$temp/$archiv" "https://github.com/gitleaks/gitleaks/releases/dow
 echo "${SHA256}  $temp/$archiv" | sha256sum -c -
 tar -xzf "$temp/$archiv" -C "$temp" gitleaks
 
-"$temp/gitleaks" git --config "$config" --redact --no-banner -v .
+if [ $# -gt 0 ]; then
+  GITLEAKS="$temp/gitleaks" "$@"
+else
+  "$temp/gitleaks" git --config "$config" --redact --no-banner -v .
+fi

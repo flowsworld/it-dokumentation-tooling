@@ -14,3 +14,16 @@ description = "Cloudflare Account-ID oder Zone-ID (32 Hex, kein Secret)"
 targetRules = ["generic-api-key"]
 regexTarget = "line"
 regexes = ['''(?i)(account|konto|zonen?)[ _-]?id\W{0,5}[a-f0-9]{32}\b''']
+
+# gcloud-Projekt-IDs nach --project= sind keine Geheimnisse. Steht kurz davor ein Schlüsselwort wie
+# api (in "api-keys" oder "googleapis.com"), hält generic-api-key die ID für einen Wert.
+# Freigegeben wird nur dieser eine Fund: Er muss mit dem eigenständigen Argument --project=<id> enden,
+# höchstens gefolgt von einem Abschlusszeichen der Regel (Anführungszeichen, Backtick, Semikolon,
+# Leerraum). <id> folgt dem Google-Format: 6 bis 30 Zeichen, Kleinbuchstaben, Ziffern, Bindestriche,
+# beginnt mit Buchstabe. Andere Funde derselben Zeile, auch echte Google-API-Schlüssel (gcp-api-key),
+# bleiben erkannt. "--project <id>" mit Leerzeichen trifft generic-api-key nicht und braucht keine Ausnahme.
+[[allowlists]]
+description = "gcloud-Projekt-ID nach --project= (kein Secret)"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = ['''(?:^|\s)--project=[\x60'"]?[a-z][a-z0-9-]{4,28}[a-z0-9][\x60'"\s;]?$''']

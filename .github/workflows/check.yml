@@ -21,8 +21,9 @@ jobs:
         with:
           fetch-depth: 0
       # yq (mikefarah) und shellcheck sind auf ubuntu-latest vorinstalliert.
-      - run: shellcheck check.sh gitleaks.sh githooks/pre-commit tests/check-stilllegung.sh
-      - run: make test
+      - run: shellcheck check.sh gitleaks.sh githooks/pre-commit tests/*.sh
+      # tests/gitleaks-ausnahmen.sh braucht gitleaks; gitleaks.sh stellt das geprüfte Binary bereit.
+      - run: bash gitleaks.sh make test
       # Läuft auch nach einem Fehler oben, damit beide Ergebnisse sichtbar bleiben.
       - name: gitleaks
         if: ${{ !cancelled() }}
