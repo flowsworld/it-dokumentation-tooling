@@ -2,3 +2,4 @@
 .PHONY: test
 test:
 	@bash tests/check-stilllegung.sh
+	@bash tests/gitleaks-ausnahmen.sh
