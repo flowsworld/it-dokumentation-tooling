@@ -10,11 +10,16 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # Ein Job statt zwei: Jeder Job wird mit mindestens einer Minute abgerechnet.
   test:
     name: make test und gitleaks
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # gitleaks braucht die vollständige Historie.
       - uses: actions/checkout@v7
@@ -22,9 +27,13 @@ jobs:
           fetch-depth: 0
       # yq (mikefarah) und shellcheck sind auf ubuntu-latest vorinstalliert.
       - run: shellcheck check.sh gitleaks.sh githooks/pre-commit tests/*.sh
-      # tests/gitleaks-ausnahmen.sh braucht gitleaks; gitleaks.sh stellt das geprüfte Binary bereit.
-      - run: bash gitleaks.sh make test
-      # Läuft auch nach einem Fehler oben, damit beide Ergebnisse sichtbar bleiben.
-      - name: gitleaks
+      # Lädt das geprüfte gitleaks-Binary einmal für beide Schritte; läuft auch nach einem shellcheck-Fehler.
+      - name: make test und gitleaks
         if: ${{ !cancelled() }}
-        run: bash gitleaks.sh
+        run: |
+          bash gitleaks.sh bash -c '
+            status=0
+            make test || status=1
+            "$GITLEAKS" git --config .gitleaks.toml --redact --no-banner -v . || status=1
+            exit "$status"
+          '

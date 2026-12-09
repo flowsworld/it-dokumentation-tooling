@@ -45,6 +45,12 @@ H2_SYSTEMBLATT="Eckdaten|Zugang|Hinweise|Änderungsverlauf"
 
 command -v yq >/dev/null || { echo "yq fehlt im PATH. Einrichtung: tooling/docs/einrichtung.md (Mike Farah yq v4)" >&2; exit 2; }
 
+if date --version >/dev/null 2>&1; then
+  IST_GNU_DATE=1
+else
+  IST_GNU_DATE=0
+fi
+
 fehler=0
 warnungen=$(mktemp)
 zeilen=$(mktemp)      # TSV: org, system, art, pfad, titel, status, pruefdatum, dient, tags
@@ -56,7 +62,7 @@ warnung() { echo "WARNUNG  $1: $2" >&2; printf '%s\t%s\n' "$1" "$2" >>"$warnunge
 # Datum YYYY-MM-DD validieren; funktioniert mit GNU und BSD date.
 datum_gueltig() {
   [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
-  if date --version >/dev/null 2>&1; then
+  if [ "$IST_GNU_DATE" -eq 1 ]; then
     [ "$(date -d "$1" +%F 2>/dev/null)" = "$1" ]
   else
     [ "$(date -j -f %Y-%m-%d "$1" +%F 2>/dev/null)" = "$1" ]
@@ -65,63 +71,145 @@ datum_gueltig() {
 
 # Heutiges Datum minus N Monate als YYYY-MM-DD.
 frist_datum() {
-  if date --version >/dev/null 2>&1; then
+  if [ "$IST_GNU_DATE" -eq 1 ]; then
     date -d "-$1 months" +%F
   else
     date -v-"$1"m +%F
   fi
 }
 
+FRIST_DATUM_STANDARD=$(frist_datum "$FRIST_MONATE_STANDARD")
+FRIST_DATUM_KURZ=$(frist_datum "$FRIST_MONATE_KURZ")
+
 # Alle Zeilen der Frontmatter ohne die Trenner; leer, wenn keine vorhanden.
 frontmatter() {
   awk 'NR == 1 { if ($0 != "---") exit 1; next } $0 == "---" { exit } { print }' "$1"
 }
 
-# Dateiinhalt ohne eingezäunte Codeblöcke, damit Kommentare darin nicht als Überschrift zählen.
-ohne_codebloecke() { awk '/^```/ { drin = !drin; next } !drin' "$1"; }
-
-# Erste Überschrift ersten Grades ohne das Rautezeichen.
-titel_aus_h1() { awk '/^```/ { drin = !drin; next } !drin && /^# / { sub(/^# +/, ""); print; exit }' "$1"; }
-
-# Prüft, dass jede Überschrift der Liste (mit | getrennt) genau einmal vorkommt.
-pruefe_ueberschriften() {
-  local datei="$1" ebene="$2" liste="$3" name anzahl
-  local IFS='|'
-  for name in $liste; do
-    anzahl=$(ohne_codebloecke "$datei" | grep -c -E "^${ebene} ${name}\$" || true)
-    [ "$anzahl" -eq 1 ] || fehler "$datei" "Abschnitt „${ebene} ${name}“ muss genau einmal vorkommen, gefunden: $anzahl"
-  done
-}
-
-# Relative Markdown-Links müssen auf existierende Dateien zeigen.
-pruefe_links() {
-  local datei="$1" verzeichnis ziel
-  verzeichnis=$(dirname "$datei")
-  while IFS= read -r ziel; do
-    case "$ziel" in http://*|https://*|mailto:*|tel:*|'#'*) continue ;; esac
-    ziel="${ziel%%#*}"
-    [ -n "$ziel" ] || continue
-    [ -e "$verzeichnis/$ziel" ] || fehler "$datei" "Link zeigt ins Leere: $ziel"
-  done < <(grep -oE '\]\([^)]+\)' "$datei" | sed -E 's/^\]\((.*)\)$/\1/; s/ .*$//' || true)
+# Liest Titel, prüft Pflichtüberschriften und Kurzbeschreibung sowie sammelt Markdown-Links in einem awk-Lauf.
+# Ausgabe: TITEL:<text>, FEHLER:<text> und LINK:<ziel>.
+pruefe_struktur() {
+  local datei="$1" art="$2" h2_liste="$3" h3_liste="${4:-}"
+  awk -v art="$art" -v h2_liste="$h2_liste" -v h3_liste="$h3_liste" '
+    /^```/ { drin = !drin }
+    {
+      rest = $0
+      while (match(rest, /\]\([^)]+\)/)) {
+        ziel = substr(rest, RSTART + 2, RLENGTH - 3)
+        sub(/ .*$/, "", ziel)
+        links[++n_links] = ziel
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+    }
+    art == "Eintrag" {
+      if (/^# /) {
+        h1_roh = 1
+      } else if (h1_roh && !nach_h1_geprueft && NF) {
+        nach_h1_ok = ($0 ~ /^> \*\*Änderung:\*\*/)
+        nach_h1_geprueft = 1
+      }
+    }
+    /^```/ { next }
+    drin { next }
+    /^# / {
+      h1_anzahl++
+      if (h1_anzahl == 1) {
+        titel = $0
+        sub(/^# +/, "", titel)
+      }
+    }
+    /^##+ / {
+      ueberschriften[$0]++
+    }
+    END {
+      print "TITEL:" titel
+      if (h1_anzahl != 1) {
+        print "FEHLER:genau eine Überschrift „# Titel“ erwartet"
+      }
+      n_h2 = split(h2_liste, h2, "|")
+      for (i = 1; i <= n_h2; i++) {
+        if (h2[i] == "") continue
+        anz = ueberschriften["## " h2[i]] + 0
+        if (anz != 1) {
+          print "FEHLER:Abschnitt „## " h2[i] "“ muss genau einmal vorkommen, gefunden: " anz
+        }
+      }
+      if (h3_liste != "") {
+        n_h3 = split(h3_liste, h3, "|")
+        for (i = 1; i <= n_h3; i++) {
+          if (h3[i] == "") continue
+          anz = ueberschriften["### " h3[i]] + 0
+          if (anz != 1) {
+            print "FEHLER:Abschnitt „### " h3[i] "“ muss genau einmal vorkommen, gefunden: " anz
+          }
+        }
+      }
+      if (art == "Eintrag" && !nach_h1_ok) {
+        print "FEHLER:Kurzbeschreibung „> **Änderung:** …“ muss direkt nach dem Titel stehen"
+      }
+      for (i = 1; i <= n_links; i++) {
+        print "LINK:" links[i]
+      }
+    }
+  ' "$datei"
 }
 
 pruefe_datei() {
   local datei="$1" art="$2" org="$3" system="$4" systemstatus="${5:-}"
-  local fm organisation_fm system_fm status pruefdatum nachfolger dient tags typ frist titel
+  local fm fm_daten zeile organisation_fm="" system_fm="" status="" pruefdatum="" nachfolger=""
+  local dient="" tags="" dient_typ="!!null" tags_typ="!!null" dient_join="" tags_join=""
+  local datum_ok=0 frist frist_grenze titel="" verzeichnis ziel h2_liste h3_liste=""
+  local -a dient_werte=() tags_werte=()
+  local o t
+  letzter_status=""
 
   fm=$(frontmatter "$datei") || { fehler "$datei" "Frontmatter fehlt (Datei muss mit --- beginnen)"; return; }
-  printf '%s\n' "$fm" | yq -e '.' >/dev/null 2>&1 || { fehler "$datei" "Frontmatter ist kein gültiges YAML"; return; }
+  if ! fm_daten=$(printf '%s\n' "$fm" | yq -e -r '
+    select(. != null and . != false) |
+    (
+      "organisation=" + (((.organisation // "") | tostring) | sub("\r?\n"; "\\n")),
+      "system=" + (((.system // "") | tostring) | sub("\r?\n"; "\\n")),
+      "status=" + (((.status // "") | tostring) | sub("\r?\n"; "\\n")),
+      "pruefdatum=" + (((.pruefdatum // "") | tostring) | sub("\r?\n"; "\\n")),
+      "nachfolger=" + (((.nachfolger // "") | tostring) | sub("\r?\n"; "\\n")),
+      "dient_typ=" + ((.dient | type) // "!!null"),
+      "dient_join=" + (((.dient | select(type == "!!seq") | join(", ")) // "") | sub("\r?\n"; "\\n")),
+      (.dient | select(type == "!!seq") | .[] | "dient=" + (tostring | sub("\r?\n"; "\\n"))),
+      "tags_typ=" + ((.tags | type) // "!!null"),
+      "tags_join=" + (((.tags | select(type == "!!seq") | join(", ")) // "") | sub("\r?\n"; "\\n")),
+      (.tags | select(type == "!!seq") | .[] | "tag=" + (tostring | sub("\r?\n"; "\\n")))
+    )
+  ' 2>/dev/null); then
+    fehler "$datei" "Frontmatter ist kein gültiges YAML"
+    return
+  fi
 
-  organisation_fm=$(printf '%s\n' "$fm" | yq -r '.organisation // ""')
-  system_fm=$(printf '%s\n' "$fm" | yq -r '.system // ""')
-  status=$(printf '%s\n' "$fm" | yq -r '.status // ""')
-  pruefdatum=$(printf '%s\n' "$fm" | yq -r '.pruefdatum // ""')
-  nachfolger=$(printf '%s\n' "$fm" | yq -r '.nachfolger // ""')
+  while IFS= read -r zeile; do
+    case "$zeile" in
+      organisation=*) organisation_fm="${zeile#organisation=}" ;;
+      system=*) system_fm="${zeile#system=}" ;;
+      status=*) status="${zeile#status=}" ;;
+      pruefdatum=*) pruefdatum="${zeile#pruefdatum=}" ;;
+      nachfolger=*) nachfolger="${zeile#nachfolger=}" ;;
+      dient_typ=*) dient_typ="${zeile#dient_typ=}" ;;
+      dient_join=*) dient_join="${zeile#dient_join=}" ;;
+      dient=*) dient_werte+=("${zeile#dient=}") ;;
+      tags_typ=*) tags_typ="${zeile#tags_typ=}" ;;
+      tags_join=*) tags_join="${zeile#tags_join=}" ;;
+      tag=*) tags_werte+=("${zeile#tag=}") ;;
+    esac
+  done <<< "$fm_daten"
+
+  letzter_status="$status"
 
   [ "$organisation_fm" = "$org" ] || fehler "$datei" "organisation „${organisation_fm}“ passt nicht zum Pfad „${org}“"
   [ "$system_fm" = "$system" ] || fehler "$datei" "system „${system_fm}“ passt nicht zum Pfad „${system}“"
   [[ "$status" =~ ^(${STATUS_WERTE})$ ]] || fehler "$datei" "status „${status}“ ist keiner von: ${STATUS_WERTE//|/, }"
-  datum_gueltig "$pruefdatum" || fehler "$datei" "pruefdatum „${pruefdatum}“ ist kein gültiges Datum YYYY-MM-DD"
+  if datum_gueltig "$pruefdatum"; then
+    datum_ok=1
+  else
+    fehler "$datei" "pruefdatum „${pruefdatum}“ ist kein gültiges Datum YYYY-MM-DD"
+  fi
 
   if [ "$status" = "Veraltet" ]; then
     if [ -z "$nachfolger" ]; then
@@ -133,24 +221,22 @@ pruefe_datei() {
     fehler "$datei" "nachfolger ist nur bei Status Veraltet erlaubt"
   fi
 
-  typ=$(printf '%s\n' "$fm" | yq -r '.dient | type')
-  case "$typ" in
+  case "$dient_typ" in
     '!!null') dient="" ;;
     '!!seq')
       [ "$art" = "Eintrag" ] || fehler "$datei" "dient ist nur bei Einträgen erlaubt"
-      dient=$(printf '%s\n' "$fm" | yq -r '.dient | join(", ")')
-      for o in $(printf '%s\n' "$fm" | yq -r '.dient[]'); do
+      dient="$dient_join"
+      for o in "${dient_werte[@]+"${dient_werte[@]}"}"; do
         [[ " $BEKANNTE_ORGANISATIONEN " == *" $o "* ]] || fehler "$datei" "dient enthält unbekannte Organisation „${o}“"
       done ;;
     *) fehler "$datei" "dient muss eine Liste sein"; dient="" ;;
   esac
 
-  typ=$(printf '%s\n' "$fm" | yq -r '.tags | type')
-  case "$typ" in
+  case "$tags_typ" in
     '!!null') tags="" ;;
     '!!seq')
-      tags=$(printf '%s\n' "$fm" | yq -r '.tags | join(", ")')
-      for t in $(printf '%s\n' "$fm" | yq -r '.tags[]'); do
+      tags="$tags_join"
+      for t in "${tags_werte[@]+"${tags_werte[@]}"}"; do
         [[ "$t" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fehler "$datei" "Tag „${t}“ ist nicht kebab-case ASCII"
         if [ "$t" = "$org" ] || [ "$t" = "$system" ]; then
           fehler "$datei" "Tag „${t}“ wiederholt Organisation oder System"
@@ -159,26 +245,41 @@ pruefe_datei() {
     *) fehler "$datei" "tags muss eine Liste sein"; tags="" ;;
   esac
 
-  [ "$(ohne_codebloecke "$datei" | grep -c -E '^# ' || true)" -eq 1 ] || fehler "$datei" "genau eine Überschrift „# Titel“ erwartet"
-  titel=$(titel_aus_h1 "$datei")
+  case "$datei" in
+    */*) verzeichnis="${datei%/*}" ;;
+    *) verzeichnis="." ;;
+  esac
   if [ "$art" = "Eintrag" ]; then
-    pruefe_ueberschriften "$datei" '##' "$H2_EINTRAG"
-    pruefe_ueberschriften "$datei" '###' "$H3_EINTRAG"
-    awk '/^# /{gefunden=1; next} gefunden && NF {print; exit}' "$datei" | grep -q '^> \*\*Änderung:\*\*' ||
-      fehler "$datei" "Kurzbeschreibung „> **Änderung:** …“ muss direkt nach dem Titel stehen"
+    h2_liste="$H2_EINTRAG"
+    h3_liste="$H3_EINTRAG"
   else
-    pruefe_ueberschriften "$datei" '##' "$H2_SYSTEMBLATT"
+    h2_liste="$H2_SYSTEMBLATT"
   fi
-  pruefe_links "$datei"
+  while IFS= read -r zeile; do
+    case "$zeile" in
+      TITEL:*) titel="${zeile#TITEL:}" ;;
+      FEHLER:*) fehler "$datei" "${zeile#FEHLER:}" ;;
+      LINK:*)
+        ziel="${zeile#LINK:}"
+        case "$ziel" in http://*|https://*|mailto:*|tel:*|'#'*) continue ;; esac
+        ziel="${ziel%%#*}"
+        [ -n "$ziel" ] || continue
+        [ -e "$verzeichnis/$ziel" ] || fehler "$datei" "Link zeigt ins Leere: $ziel" ;;
+    esac
+  done < <(pruefe_struktur "$datei" "$art" "$h2_liste" "$h3_liste")
 
   # Historische Dokumente bleiben validiert, brauchen aber keine erneute Betriebsprüfung.
   if [ "$systemstatus" != "Deaktiviert" ] && [ "$status" != "Deaktiviert" ] &&
-     [ "$status" != "Veraltet" ] && datum_gueltig "$pruefdatum"; then
+     [ "$status" != "Veraltet" ] && [ "$datum_ok" -eq 1 ]; then
     case "$status" in
-      "Teilweise aktiv"|"Blockiert") frist=$FRIST_MONATE_KURZ ;;
-      *) frist=$FRIST_MONATE_STANDARD ;;
+      "Teilweise aktiv"|"Blockiert")
+        frist=$FRIST_MONATE_KURZ
+        frist_grenze="$FRIST_DATUM_KURZ" ;;
+      *)
+        frist=$FRIST_MONATE_STANDARD
+        frist_grenze="$FRIST_DATUM_STANDARD" ;;
     esac
-    [[ "$pruefdatum" > "$(frist_datum "$frist")" ]] || warnung "$datei" "Prüfdatum $pruefdatum ist älter als $frist Monate"
+    [[ "$pruefdatum" > "$frist_grenze" ]] || warnung "$datei" "Prüfdatum $pruefdatum ist älter als $frist Monate"
   fi
 
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
@@ -191,12 +292,11 @@ for org in $ORGANISATIONEN; do
   for systemdir in "$org"/*/; do
     [ -d "$systemdir" ] || continue
     systemdir="${systemdir%/}"
-    system=$(basename "$systemdir")
+    system="${systemdir##*/}"
     systemstatus=""
     if [ -f "$systemdir/README.md" ]; then
       pruefe_datei "$systemdir/README.md" "Systemblatt" "$org" "$system"
-      systemstatus=$(awk -F'\t' -v org="$org" -v s="$system" \
-        '$1 == org && $2 == s && $3 == "Systemblatt" { print $6 }' "$zeilen")
+      systemstatus="$letzter_status"
     else
       fehler "$systemdir" "Systemblatt README.md fehlt"
     fi
