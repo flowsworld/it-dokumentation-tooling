@@ -89,7 +89,15 @@ document privat z-laufend Zeta 'Aktiv und verifiziert' "$today"
 # Bindestrich-Paar mit Alterswarnung: Byteweise steht nas-backup vorn, in einer UTF-8-Locale nasa.
 document privat z-laufend nas-backup 'Aktiv und verifiziert' 2000-01-01
 document privat z-laufend nasa 'Aktiv und verifiziert' 2000-01-01
-locale_utf8=$(locale -a 2>/dev/null | grep -i -m1 -E '^(en_US|de_DE)\.utf-?8$' || true)
+# Tabelle über 64 KB, mehr als ein Pipe-Puffer: Sie darf nicht verloren gehen, wenn ein Leser die Pipe früh schließt.
+langer_titel=$(printf '%030000d' 0)
+for entry in lang-1 lang-2 lang-3; do
+  document privat w-gross "$entry" 'Aktiv und verifiziert' "$today"
+  sed "s/^# .*/# $entry $langer_titel/" "privat/w-gross/$entry/README.md" >modified
+  mv modified "privat/w-gross/$entry/README.md"
+done
+document privat w-gross '' 'Aktiv und verifiziert' "$today"
+locale_utf8=$(grep -i -m1 -E '^(en_US|de_DE)\.utf-?8$' < <(locale -a 2>/dev/null) || true)
 
 find privat firma verein -type f -exec cksum {} \; | sort >before
 # Die Beschreibung so, wie ein natives Windows-make sie über CP1252 verfälscht weiterreicht.
@@ -114,6 +122,7 @@ awk '/^## firma$/ {inside=1; next} /^## / {inside=0} inside' README.md >firma-in
 awk '/^## verein$/ {inside=1; next} /^## / {inside=0} inside' README.md >verein-index
 contains privat-index '### [z-laufend](privat/z-laufend/README.md)'
 contains privat-index '### [v-veraltet](privat/v-veraltet/README.md)'
+[ "$(grep -c '^| \[lang-[123] ' privat-index)" -eq 3 ] || fail 'Große Eintragstabelle fehlt im Index'
 contains privat-index '### Stillgelegte Systeme'
 contains privat-index '#### [a-stillgelegt](privat/a-stillgelegt/README.md)'
 contains privat-index '| Eintrag | Damaliger Status |'

@@ -348,11 +348,13 @@ done
         echo
         printf '%s [%s](%s)\n\n' "$ebene" "$(printf '%s' "$sb" | cut -f5)" "$(printf '%s' "$sb" | cut -f4)"
         printf 'Status: %s. Geprüft: %s.\n' "$(printf '%s' "$sb" | cut -f6)" "$(printf '%s' "$sb" | cut -f7)"
-        if awk -F'\t' -v org="$org" -v s="$system" '$1 == org && $2 == s && $3 == "Eintrag"' "$zeilen" | grep -q .; then
+        # Ohne "| grep -q": Schließt grep die Pipe früh, scheitert awk an SIGPIPE, und pipefail ließe die Tabelle weg.
+        eintraege=$(awk -F'\t' -v org="$org" -v s="$system" '$1 == org && $2 == s && $3 == "Eintrag" { printf "| [%s](%s) | %s | %s | %s | %s |\n", $5, $4, $6, $7, $8, $9 }' "$zeilen" | sort)
+        if [ -n "$eintraege" ]; then
           echo
           echo "| Eintrag | $status_spalte | Geprüft | Dient | Tags |"
           echo "|---|---|---|---|---|"
-          awk -F'\t' -v org="$org" -v s="$system" '$1 == org && $2 == s && $3 == "Eintrag" { printf "| [%s](%s) | %s | %s | %s | %s |\n", $5, $4, $6, $7, $8, $9 }' "$zeilen" | sort
+          printf '%s\n' "$eintraege"
         fi
       done
     done
